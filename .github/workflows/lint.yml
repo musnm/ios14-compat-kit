@@ -1,0 +1,94 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Every tool must at least parse, and must not emit SyntaxWarnings —
+      # a bad escape sequence in a replacement string silently changes the
+      # rewrite, which is exactly the failure mode these scripts exist to avoid.
+      - name: Compile all tools
+        run: |
+          set -e
+          fail=0
+          for f in tools/*.py; do
+            if python3 -W error::SyntaxWarning -m py_compile "$f"; then
+              echo "ok   $f"
+            else
+              echo "::error file=$f::failed to compile"
+              fail=1
+            fi
+          done
+          exit $fail
+
+      - name: Shell syntax
+        run: |
+          set -e
+          for f in tools/*.sh; do
+            sh -n "$f" && echo "ok   $f"
+          done
+
+      # The auditor must run against an empty tree without crashing, and must
+      # produce the expected header. This is the smoke test for the whole kit.
+      - name: Auditor smoke test
+        run: |
+          set -e
+          mkdir -p /tmp/empty
+          out=$(COMPAT_ROOT=/tmp/empty python3 tools/ios14_audit.py /tmp/empty)
+          echo "$out"
+          echo "$out" | grep -q "Swift files"
+
+      - name: Migrator lists its steps
+        run: |
+          set -e
+          out=$(python3 tools/ios14_migrate.py --list)
+          echo "$out"
+          echo "$out" | grep -q "fs1"
+          echo "$out" | grep -q "overlay"
+
+      - name: Migrator dry run on a fixture
+        run: |
+          set -e
+          mkdir -p /tmp/fx/Sources
+          cat > /tmp/fx/Sources/Demo.swift <<'EOF'
+          import SwiftUI
+          struct Demo: View {
+              var body: some View {
+                  Text("hi")
+                      .foregroundStyle(.secondary)
+                      .background(.black, in: RoundedRectangle(cornerRadius: 8))
+              }
+          }
+          EOF
+          # Dry run must find the call sites and change nothing on disk.
+          python3 tools/ios14_migrate.py --root /tmp/fx --step fs1 | tee /tmp/fs1.log
+          grep -q "Demo.swift" /tmp/fs1.log
+          grep -q "foregroundStyle(.secondary)" /tmp/fx/Sources/Demo.swift
+
+          # Apply, then verify the rewrite and idempotence.
+          python3 tools/ios14_migrate.py --root /tmp/fx --step fs1 --apply
+          grep -q "foregroundColor(.secondary)" /tmp/fx/Sources/Demo.swift
+          python3 tools/ios14_migrate.py --root /tmp/fx --step fs1 | grep -q "0 file(s) changed"
+
+      - name: No host-app symbols in shims
+        run: |
+          set -e
+          # The shims must stay portable: no reference to any particular app's
+          # internal types. This is the guarantee the README makes.
+          if grep -rnE '\b(AIChatViewModel|SoulStore|OpenMinis|MinisApp)\b' shims/ ; then
+            echo "::error::shims reference host-app symbols"
+            exit 1
+          fi
+          echo "shims are host-agnostic"
