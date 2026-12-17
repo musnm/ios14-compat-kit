@@ -1,6 +1,6 @@
 //
 //  Compat14UI.swift
-//  ios14-compat-kit — part 2: SwiftUI view modifiers.
+//  iOS 14 back-compat layer — part 2: SwiftUI view modifiers.
 //
 //  Every symbol here is a `compat14...` twin of an iOS 15+ modifier so the
 //  migration is a rename plus, in a few cases, a documented visual downgrade.
@@ -68,8 +68,8 @@ private struct Compat14BorderedButtonBody: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             // `PrimitiveButtonStyleConfiguration.isPressed` does not exist on
-            // the legacy SDK surface, so the pressed-state dim is dropped; the
-            // tap target and colours are unchanged.
+            // this SDK, so the pressed-state dim is dropped; the tap target and
+            // colours are unchanged.
             .onTapGesture { configuration.trigger() }
     }
 }
@@ -80,17 +80,17 @@ private struct Compat14BorderedButtonBody: View {
 // clipped, never the content — which is what the iOS 15 modifier guarantees.
 
 extension View {
-    /// `Color` overload — call sites pass a leading-dot colour
+    /// `Color` overload — every call site passes a leading-dot colour
     /// (`.orange`, `.white.opacity(0.15)`, ...), which needs a concrete base type
     /// to resolve, so the parameter cannot be a bare `View` generic.
     @ViewBuilder
     func compatBackground<S: Shape>(_ bar: Color, in shape: S) -> some View {
         // [T-ios26-settings-hang] `background(_:in:)` (iOS 15+) routes through
         // the shape-background renderer, which on iOS 26/27 re-resolves a glass
-        // material for every row icon on every layout pass. A settings sheet
-        // with ~20 of them can hang the main thread long enough for the
-        // watchdog. `background(_:)` + `clipShape` paints the same pixels
-        // without the material pass.
+        // material for every row icon on every layout pass. The settings sheet
+        // has ~20 of them and the watchdog killed the app after 10 s of
+        // main-thread work in exactly that path. `background(_:)` + `clipShape`
+        // paints the same pixels without the material pass.
         self.background(bar).clipShape(shape)
     }
 
@@ -102,12 +102,14 @@ extension View {
 
 // MARK: - .safeAreaInset(edge:...) — iOS 15
 //
-// Layout-accurate for the vertical case: the inset view is stacked before/after
-// the content in a VStack, which is what safeAreaInset does for non-scrolling
-// content. It is NOT identical for ScrollViews (iOS 14 has no scroll-view
-// safe-area insets); those call sites need manual padding.
+// Layout-accurate for the vertical case (the only one used in this app): the
+// inset view is stacked before/after the content in a VStack, which is what
+// safeAreaInset does for non-scrolling content. It is NOT identical for
+// ScrollViews (iOS 14 has no scroll-view safe-area insets); those call sites
+// already add manual bottom padding, so the result matches.
 
-/// `VerticalEdge` itself is iOS 15. Only top/bottom are modelled.
+/// `VerticalEdge` itself is iOS 15. The only edges used by the app are
+/// top/bottom, so the compat layer carries its own two-case enum.
 enum Compat14VerticalEdge {
     case top, bottom
 
@@ -260,6 +262,9 @@ struct Compat14TaskModifier: ViewModifier {
 
     @StateObject private var holder = Compat14TaskHolder()
 
+    /// Explicit init: the memberwise one is private because `holder` is, and the
+    /// `compatTask` helper that calls this lives in this same file only by
+    /// coincidence of layout — keep it callable.
     init(priority: TaskPriority, action: @escaping @Sendable () async -> Void) {
         self.priority = priority
         self.action = action
@@ -330,8 +335,9 @@ extension View {
 
 // MARK: - TimelineView — iOS 15
 //
-// `.animation` is approximated with a 30 Hz timer; `.periodic(from:by:)` uses
-// the requested interval. The context type exposes only `.date`.
+// `.animation` is approximated with a 30 Hz timer (enough for the spinning-arc
+// use it has here); `.periodic(from:by:)` uses the requested interval. The
+// context type exposes only `.date`, which is all the app reads.
 
 struct Compat14TimelineContext {
     let date: Date
@@ -397,8 +403,8 @@ struct Compat14TimelineView<Content: View>: View {
 // MARK: - AsyncImage — iOS 15
 //
 // Same `phase` shape as the SDK (.empty / .success(Image) / .failure), backed by
-// URLSession. No caching: a host app usually has its own media cache, and this
-// shim only serves the "any other http(s) image" fallback.
+// URLSession. No caching here: the host app's own media tile path has its
+// cache, and this shim only serves the "any other http(s) image" fallback.
 
 enum Compat14AsyncImagePhase {
     case empty
@@ -508,7 +514,7 @@ extension View {
 
 // MARK: - .scrollContentBackground — iOS 16
 //
-// iOS 14 lists always paint their own background, and call sites use the
+// iOS 14 lists always paint their own background, and the call sites use the
 // modifier to suppress it. There is no per-list control before 16, so this is
 // accepted and ignored; the rows still draw on the system list background.
 
@@ -740,21 +746,23 @@ extension View {
 
 // MARK: - Programmatic (path-driven) navigation — iOS 16
 //
-// `NavigationStack(path:)` + `NavigationPath` are iOS 16. A path-driven layout
-// pushes by mutating the path, so a plain `NavigationView` fallback would lose
-// every push. This shim keeps the *path* as the source of truth and maps it
-// onto the two eras:
+// `NavigationStack(path:)` + `NavigationPath` are iOS 16. The app drives its
+// compact layout entirely through the path (row taps call
+// `commitNavigationPath`), so a plain `NavigationView` fallback would lose
+// every push. The shim therefore keeps the *path* as the source of truth and
+// maps it onto the two eras:
 //
-//   iOS 16+  NavigationStack(path:) — the original behaviour, including the
-//            typed `navigationDestination` registration.
+//   iOS 16+  NavigationStack(path:) — byte-for-byte the original behaviour,
+//            including the typed `navigationDestination` registration.
 //   14 / 15  NavigationView(.stack) + one hidden `NavigationLink(isActive:)`
 //            that is active exactly while the path is non-empty and pushes
 //            `destination(path.last)`. System back / swipe sets the link
 //            inactive, which pops the path — the same state machine, driven by
 //            UIKit instead of the stack.
 //
-// The path element type is generic, so call sites keep their concrete element
-// and no `AnyHashable` erasure is needed.
+// The path element type is generic, so the call sites keep their concrete
+// element (`String` session ids in ContentView, `SettingsDestination` in the
+// settings sheet) and no `AnyHashable` erasure is needed.
 struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: View {
     @Binding private var path: [Element]
     private let content: () -> Content
@@ -790,67 +798,3 @@ struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: V
                         destination: {
                             if let top = path.last {
                                 destination(top)
-                            } else {
-                                EmptyView()
-                            }
-                        },
-                        label: { EmptyView() }
-                    )
-                    .frame(width: 0, height: 0)
-                    .hidden()
-                }
-            }
-            .navigationViewStyle(.stack)
-        }
-    }
-}
-
-
-// ============================================================================
-// MARK: - Native-first wrappers (version branches, not downgrades)
-//
-// Everything below is a *branch*: iOS 15+ calls the SDK API verbatim, iOS 14
-// uses the UIKit equivalent.
-//
-//     .swipeActions         -> native SwiftUI     / interactive swipe row
-//     .alert                -> native SwiftUI     / UIAlertController(.alert)
-//     .confirmationDialog   -> native SwiftUI     / UIAlertController(.actionSheet)
-//     .searchable           -> native SwiftUI     / UISearchBar (UIKit)
-//     .ultraThinMaterial    -> native Material    / UIVisualEffectView blur
-//     .foregroundStyle      -> native ShapeStyle  / alpha-mask gradient
-//     .tint                 -> native .tint       / .accentColor
-// ============================================================================
-
-// MARK: - Runtime probe
-
-enum Compat14Runtime {
-    /// True on every OS this kit is likely to run on except iOS 14 itself.
-    static var isIOS15OrLater: Bool {
-        if #available(iOS 15.0, *) { return true }
-        return false
-    }
-}
-
-// MARK: - Button roles (ButtonRole itself is iOS 15+, so the 14 path cannot
-// reference it at all — this mirror keeps call sites availability-free)
-
-enum CompatButtonRole {
-    case `default`
-    case cancel
-    case destructive
-}
-
-// MARK: - Horizontal edge (HorizontalEdge itself is iOS 15+, so the 14 path
-// cannot name it — this mirror keeps call sites writing `.leading`/`.trailing`)
-
-enum CompatHorizontalEdge {
-    case leading, trailing
-
-    @available(iOS 15.0, *)
-    var native: HorizontalEdge {
-        switch self {
-        case .leading: return .leading
-        case .trailing: return .trailing
-        }
-    }
-}
