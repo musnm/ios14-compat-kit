@@ -1198,3 +1198,400 @@ struct CompatAlertAction: Identifiable {
         case .destructive: return .destructive
         case .cancel: return .cancel
         case .default: return .default
+        }
+    }
+}
+
+/// A `TextField` inside an alert (the app uses these for rename/duplicate
+/// prompts). Native SwiftUI supports `TextField` in alert actions on 15+;
+/// `UIAlertController.addTextField` is the iOS 14 equivalent.
+struct CompatAlertInput: Identifiable {
+    let id = UUID()
+    var placeholder: String
+    var text: Binding<String>
+
+    init(_ placeholder: String, text: Binding<String>) {
+        self.placeholder = placeholder
+        self.text = text
+    }
+}
+
+enum CompatAlertElement: Identifiable {
+    case action(CompatAlertAction)
+    case input(CompatAlertInput)
+
+    var id: UUID {
+        switch self {
+        case .action(let action): return action.id
+        case .input(let input): return input.id
+        }
+    }
+
+    var action: CompatAlertAction? {
+        if case .action(let action) = self { return action }
+        return nil
+    }
+
+    var input: CompatAlertInput? {
+        if case .input(let input) = self { return input }
+        return nil
+    }
+}
+
+@resultBuilder
+struct CompatAlertBuilder {
+    static func buildBlock(_ components: [CompatAlertElement]...) -> [CompatAlertElement] {
+        components.flatMap { $0 }
+    }
+    static func buildExpression(_ element: CompatAlertAction) -> [CompatAlertElement] {
+        [.action(element)]
+    }
+    static func buildExpression(_ element: CompatAlertInput) -> [CompatAlertElement] {
+        [.input(element)]
+    }
+    static func buildOptional(_ component: [CompatAlertElement]?) -> [CompatAlertElement] {
+        component ?? []
+    }
+    static func buildEither(first component: [CompatAlertElement]) -> [CompatAlertElement] {
+        component
+    }
+    static func buildEither(second component: [CompatAlertElement]) -> [CompatAlertElement] {
+        component
+    }
+    static func buildArray(_ components: [[CompatAlertElement]]) -> [CompatAlertElement] {
+        components.flatMap { $0 }
+    }
+    static func buildLimitedAvailability(_ component: [CompatAlertElement]) -> [CompatAlertElement] {
+        component
+    }
+}
+
+extension View {
+    /// `.alert(_:isPresented:actions:message:)` — native on iOS 15+,
+    /// `UIAlertController` (`.alert`) on iOS 14.
+    @ViewBuilder
+    func compatAlert(_ title: String,
+                     isPresented: Binding<Bool>,
+                     message: String? = nil,
+                     @CompatAlertBuilder actions: @escaping () -> [CompatAlertElement]) -> some View {
+        if #available(iOS 15.0, *) {
+            self.alert(title, isPresented: isPresented) {
+                ForEach(actions()) { element in
+                    element.nativeElement
+                }
+            } message: {
+                if let message {
+                    Text(message)
+                }
+            }
+        } else {
+            self.background(
+                Compat14AlertPresenter(isPresented: isPresented,
+                                       title: title,
+                                       message: message,
+                                       style: .alert,
+                                       elements: actions())
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
+        }
+    }
+
+    /// `.alert(_:isPresented:presenting:actions:message:)`.
+    @ViewBuilder
+    func compatAlert<T>(_ title: String,
+                        isPresented: Binding<Bool>,
+                        presenting data: T?,
+                        message: ((T) -> String)? = nil,
+                        @CompatAlertBuilder actions: @escaping (T) -> [CompatAlertElement]) -> some View {
+        if #available(iOS 15.0, *) {
+            self.alert(title, isPresented: isPresented, presenting: data) { value in
+                ForEach(actions(value)) { element in
+                    element.nativeElement
+                }
+            } message: { value in
+                if let message {
+                    Text(message(value))
+                }
+            }
+        } else {
+            self.background(
+                Compat14AlertPresenter(isPresented: isPresented,
+                                       title: title,
+                                       message: data.flatMap { message?($0) },
+                                       style: .alert,
+                                       elements: data.map { actions($0) } ?? [])
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
+        }
+    }
+
+    /// `.confirmationDialog(_:isPresented:titleVisibility:actions:message:)` —
+    /// native on iOS 15+, `UIAlertController(actionSheet)` on iOS 14.
+    @ViewBuilder
+    func compatConfirmationDialog(_ title: String,
+                                  isPresented: Binding<Bool>,
+                                  titleVisibility: Compat14Visibility = .automatic,
+                                  message: String? = nil,
+                                  @CompatAlertBuilder actions: @escaping () -> [CompatAlertElement]) -> some View {
+        if #available(iOS 15.0, *) {
+            self.confirmationDialog(title,
+                                    isPresented: isPresented,
+                                    titleVisibility: titleVisibility.nativeVisibility) {
+                ForEach(actions()) { element in
+                    element.nativeElement
+                }
+            } message: {
+                if let message {
+                    Text(message)
+                }
+            }
+        } else {
+            self.background(
+                Compat14AlertPresenter(isPresented: isPresented,
+                                       title: titleVisibility == .hidden ? nil : title,
+                                       message: message,
+                                       style: .actionSheet,
+                                       elements: actions())
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
+        }
+    }
+
+    /// `.confirmationDialog(_:isPresented:titleVisibility:presenting:actions:message:)`.
+    @ViewBuilder
+    func compatConfirmationDialog<T>(_ title: String,
+                                     isPresented: Binding<Bool>,
+                                     titleVisibility: Compat14Visibility = .automatic,
+                                     presenting data: T?,
+                                     message: ((T) -> String)? = nil,
+                                     @CompatAlertBuilder actions: @escaping (T) -> [CompatAlertElement]) -> some View {
+        if #available(iOS 15.0, *) {
+            self.confirmationDialog(title,
+                                    isPresented: isPresented,
+                                    titleVisibility: titleVisibility.nativeVisibility,
+                                    presenting: data) { value in
+                ForEach(actions(value)) { element in
+                    element.nativeElement
+                }
+            } message: { value in
+                if let message {
+                    Text(message(value))
+                }
+            }
+        } else {
+            self.background(
+                Compat14AlertPresenter(isPresented: isPresented,
+                                       title: titleVisibility == .hidden ? nil : title,
+                                       message: data.flatMap { message?($0) },
+                                       style: .actionSheet,
+                                       elements: data.map { actions($0) } ?? [])
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
+        }
+    }
+}
+
+@available(iOS 15.0, *)
+extension CompatAlertElement {
+    @ViewBuilder
+    var nativeElement: some View {
+        switch self {
+        case .action(let action):
+            action.nativeButton
+        case .input(let input):
+            TextField(input.placeholder, text: input.text)
+        }
+    }
+}
+
+/// iOS 14 presenter: builds a real `UIAlertController` from the same action
+/// data. `.actionSheet` is what `.confirmationDialog` maps to on UIKit, so the
+/// 14 build matches the system look (blur, hairline separators, safe-area
+/// spacing, iPad popover anchoring) rather than drawing a card.
+struct Compat14AlertPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let title: String?
+    let message: String?
+    let style: UIAlertController.Style
+    let elements: [CompatAlertElement]
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let vc = UIViewController()
+        vc.view.backgroundColor = .clear
+        vc.view.isUserInteractionEnabled = false
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.sync(from: uiViewController)
+    }
+
+    final class Compat14AlertHost: UIAlertController {
+        var onDisappear: (() -> Void)?
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            onDisappear?()
+        }
+    }
+
+    final class Coordinator {
+        var parent: Compat14AlertPresenter
+        weak var presented: Compat14AlertHost?
+        private var isPresenting = false
+
+        init(_ parent: Compat14AlertPresenter) {
+            self.parent = parent
+        }
+
+        func sync(from vc: UIViewController) {
+            if parent.isPresented {
+                guard presented == nil, !isPresenting else { return }
+                isPresenting = true
+                DispatchQueue.main.async { [weak self, weak vc] in
+                    guard let self else { return }
+                    self.isPresenting = false
+                    guard let vc, self.parent.isPresented, self.presented == nil else { return }
+                    self.present(from: vc)
+                }
+            } else if let alert = presented {
+                alert.dismiss(animated: true)
+                presented = nil
+            }
+        }
+
+        private func present(from vc: UIViewController) {
+            let anchor = vc.view.window?.rootViewController ?? vc
+            guard let host = Self.topMost(from: anchor) else { return }
+
+            let alert = Compat14AlertHost(title: parent.title,
+                                          message: parent.message,
+                                          preferredStyle: parent.style)
+
+            for (index, element) in parent.elements.enumerated() {
+                guard let input = element.input else { continue }
+                alert.addTextField { [weak self] field in
+                    field.placeholder = input.placeholder
+                    field.text = input.text.wrappedValue
+                    field.tag = index
+                    if let self {
+                        field.addTarget(self, action: #selector(self.editingChanged(_:)),
+                                        for: .editingChanged)
+                    }
+                }
+            }
+
+            var hasCancel = false
+            for element in parent.elements {
+                guard let action = element.action else { continue }
+                if action.role == .cancel { hasCancel = true }
+                let uiAction = UIAlertAction(title: action.title,
+                                             style: action.nativeActionStyle) { [weak self] _ in
+                    guard let self else { action.handler(); return }
+                    self.parent.isPresented = false
+                    action.handler()
+                }
+                uiAction.isEnabled = action.isEnabled
+                alert.addAction(uiAction)
+            }
+
+            // SwiftUI's confirmationDialog always offers a cancel button; a
+            // UIKit action sheet needs one explicitly (also enables the
+            // tap-outside dismissal).
+            if parent.style == .actionSheet, !hasCancel {
+                alert.addAction(UIAlertAction(title: AppLocalized("Cancel"), style: .cancel) { [weak self] _ in
+                    self?.parent.isPresented = false
+                })
+            }
+
+            if let popover = alert.popoverPresentationController {
+                popover.sourceView = host.view
+                popover.sourceRect = CGRect(x: host.view.bounds.midX,
+                                            y: host.view.bounds.maxY - 12,
+                                            width: 0, height: 0)
+                popover.permittedArrowDirections = []
+            }
+
+            alert.onDisappear = { [weak self] in
+                guard let self else { return }
+                self.presented = nil
+                if self.parent.isPresented { self.parent.isPresented = false }
+            }
+
+            presented = alert
+            host.present(alert, animated: true)
+        }
+
+        @objc private func editingChanged(_ field: UITextField) {
+            guard field.tag >= 0, field.tag < parent.elements.count,
+                  let input = parent.elements[field.tag].input else { return }
+            input.text.wrappedValue = field.text ?? ""
+        }
+
+        static func topMost(from base: UIViewController?) -> UIViewController? {
+            guard var current = base else { return nil }
+            var hops = 0
+            while let presented = current.presentedViewController, hops < 12 {
+                current = presented
+                hops += 1
+            }
+            if let nav = current as? UINavigationController,
+               let top = nav.visibleViewController, top !== current {
+                return topMost(from: top)
+            }
+            if let tab = current as? UITabBarController,
+               let selected = tab.selectedViewController, selected !== current {
+                return topMost(from: selected)
+            }
+            return current
+        }
+    }
+}
+
+// MARK: - .searchable
+//
+// iOS 15+ gets the real `.searchable` (the field lives in the navigation bar
+// and hides on scroll, exactly as designed). iOS 14 has no such modifier, so
+// the equivalent UIKit control is used: a real `UISearchBar` (system
+// appearance, system clear button, cancel button on focus) pinned at the top
+// of the screen — the same place the navigation-bar drawer draws it.
+
+enum CompatSearchDisplayMode {
+    case automatic, always, never
+}
+
+enum CompatSearchPlacement {
+    case automatic
+    case navigationBarDrawer(displayMode: CompatSearchDisplayMode)
+    case toolbar
+    case sidebar
+}
+
+@available(iOS 15.0, *)
+extension CompatSearchPlacement {
+    var nativePlacement: SearchFieldPlacement {
+        switch self {
+        case .automatic:
+            return .automatic
+        case .navigationBarDrawer(let mode):
+            switch mode {
+            case .automatic: return .navigationBarDrawer(displayMode: .automatic)
+            case .always: return .navigationBarDrawer(displayMode: .always)
+            case .never: return .navigationBarDrawer(displayMode: .never)
+            }
+        case .toolbar:
+            return .toolbar
+        case .sidebar:
+            return .sidebar
+        }
+    }
+}
+
+extension View {
+    /// `.searchable(text:placement:prompt:)` — native on iOS 15+.
