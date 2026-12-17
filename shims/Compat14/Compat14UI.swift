@@ -398,3 +398,403 @@ struct Compat14TimelineView<Content: View>: View {
             }
             .onDisappear { ticker.stop() }
     }
+}
+
+// MARK: - AsyncImage — iOS 15
+//
+// Same `phase` shape as the SDK (.empty / .success(Image) / .failure), backed by
+// URLSession. No caching here: the host app's own media tile path has its
+// cache, and this shim only serves the "any other http(s) image" fallback.
+
+enum Compat14AsyncImagePhase {
+    case empty
+    case success(Image)
+    case failure(Error)
+}
+
+struct Compat14AsyncImage<Content: View>: View {
+    let url: URL?
+    let content: (Compat14AsyncImagePhase) -> Content
+
+    @State private var phase: Compat14AsyncImagePhase = .empty
+
+    init(url: URL?, @ViewBuilder content: @escaping (Compat14AsyncImagePhase) -> Content) {
+        self.url = url
+        self.content = content
+    }
+
+    var body: some View {
+        content(phase)
+            .onAppear { load() }
+            .onChange(of: url) { _ in load() }
+    }
+
+    private func load() {
+        guard let url = url else {
+            phase = .failure(URLError(.badURL))
+            return
+        }
+        phase = .empty
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    phase = .failure(error)
+                    return
+                }
+                guard let data = data, let image = UIImage(data: data) else {
+                    phase = .failure(URLError(.cannotDecodeContentData))
+                    return
+                }
+                phase = .success(Image(uiImage: image))
+            }
+        }.resume()
+    }
+}
+
+// MARK: - .listRowSeparator — iOS 15
+//
+// No per-row separator control on iOS 14; the List-level appearance is set by
+// the call sites' own `.listStyle`. Accepted and ignored.
+
+enum Compat14VerticalEdgeSet { case all, top, bottom }
+
+extension Compat14VerticalEdgeSet {
+    @available(iOS 15.0, *)
+    var native: VerticalEdge.Set {
+        switch self {
+        case .all: return .all
+        case .top: return .top
+        case .bottom: return .bottom
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func compatListRowSeparator(_ visibility: Compat14Visibility,
+                                edges: Compat14VerticalEdgeSet = .all) -> some View {
+        if #available(iOS 15.0, *) {
+            self.listRowSeparator(visibility.nativeVisibility, edges: edges.native)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func compatListRowSeparatorTint(_ color: Color?,
+                                    edges: Compat14VerticalEdgeSet = .all) -> some View {
+        if #available(iOS 15.0, *) {
+            self.listRowSeparatorTint(color, edges: edges.native)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - .textSelection(.enabled) — iOS 15 (source-compatible spelling)
+//
+// `TextSelectability` is iOS 15, so the argument is accepted as a local enum:
+// `.compatTextSelection(.enabled)` reads exactly like the SDK call.
+
+enum Compat14TextSelectability { case enabled, disabled }
+
+extension View {
+    @ViewBuilder
+    func compatTextSelection(_ selectability: Compat14TextSelectability) -> some View {
+        if #available(iOS 15.0, *) {
+            switch selectability {
+            case .enabled: self.textSelection(.enabled)
+            case .disabled: self.textSelection(.disabled)
+            }
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - .scrollContentBackground — iOS 16
+//
+// iOS 14 lists always paint their own background, and the call sites use the
+// modifier to suppress it. There is no per-list control before 16, so this is
+// accepted and ignored; the rows still draw on the system list background.
+
+enum Compat14ScrollContentBackground { case automatic, hidden, visible }
+
+extension View {
+    @ViewBuilder
+    func compat14ScrollContentBackground(_ visibility: Compat14ScrollContentBackground) -> some View {
+        if #available(iOS 16.0, *) {
+            switch visibility {
+            case .automatic: self.scrollContentBackground(.automatic)
+            case .hidden: self.scrollContentBackground(.hidden)
+            case .visible: self.scrollContentBackground(.visible)
+            }
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Keyboard / presentation modifiers introduced in iOS 15
+//
+// `.onSubmit`, `.submitLabel`, `.textInputAutocapitalization`,
+// `.interactiveDismissDisabled`, `.contentTransition` and `.dynamicTypeSize`
+// are all iOS 15+. None of them can be forwarded on 14 — the return-key action
+// and the keyboard's capitalisation behaviour are UIKit properties that SwiftUI
+// only exposed through these modifiers — so the shims are documented no-ops.
+// The parameter types keep the SDK's case spellings so call sites only change
+// the modifier name and keep writing `.done` / `.never`.
+
+enum Compat14SubmitLabel {
+    case done, go, send, join, route, search, next
+    case `return`, `continue`
+
+    @available(iOS 15.0, *)
+    var native: SubmitLabel {
+        switch self {
+        case .done: return .done
+        case .go: return .go
+        case .send: return .send
+        case .join: return .join
+        case .route: return .route
+        case .search: return .search
+        case .next: return .next
+        case .return: return .return
+        case .continue: return .continue
+        }
+    }
+}
+
+enum Compat14TextInputAutocapitalization {
+    case never, words, sentences, characters
+
+    @available(iOS 15.0, *)
+    var native: TextInputAutocapitalization {
+        switch self {
+        case .never: return .never
+        case .words: return .words
+        case .sentences: return .sentences
+        case .characters: return .characters
+        }
+    }
+}
+
+enum Compat14DynamicTypeSize: Comparable {
+    case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
+    case accessibility1, accessibility2, accessibility3, accessibility4, accessibility5
+
+    @available(iOS 15.0, *)
+    var native: DynamicTypeSize {
+        switch self {
+        case .xSmall: return .xSmall
+        case .small: return .small
+        case .medium: return .medium
+        case .large: return .large
+        case .xLarge: return .xLarge
+        case .xxLarge: return .xxLarge
+        case .xxxLarge: return .xxxLarge
+        case .accessibility1: return .accessibility1
+        case .accessibility2: return .accessibility2
+        case .accessibility3: return .accessibility3
+        case .accessibility4: return .accessibility4
+        case .accessibility5: return .accessibility5
+        }
+    }
+
+    private var rank: Int {
+        switch self {
+        case .xSmall: return 0
+        case .small: return 1
+        case .medium: return 2
+        case .large: return 3
+        case .xLarge: return 4
+        case .xxLarge: return 5
+        case .xxxLarge: return 6
+        case .accessibility1: return 7
+        case .accessibility2: return 8
+        case .accessibility3: return 9
+        case .accessibility4: return 10
+        case .accessibility5: return 11
+        }
+    }
+
+    static func < (lhs: Compat14DynamicTypeSize, rhs: Compat14DynamicTypeSize) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    /// Closest `ContentSizeCategory`; used to keep `.dynamicTypeSize(...)` a
+    /// real clamp instead of a no-op where the call site clamps DOWN (a huge
+    /// accessibility size on a dense control is the case worth preserving).
+    var sizeCategory: ContentSizeCategory {
+        switch self {
+        case .xSmall: return .extraSmall
+        case .small: return .small
+        case .medium: return .medium
+        case .large: return .large
+        case .xLarge: return .extraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .accessibility1: return .accessibilityMedium
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        }
+    }
+}
+
+enum Compat14ContentTransition {
+    case identity, opacity, interpolate
+    case numeric(countsDown: Bool)
+
+    static func numericText(countsDown: Bool = false) -> Compat14ContentTransition {
+        .numeric(countsDown: countsDown)
+    }
+
+    static func numericText(value: Double) -> Compat14ContentTransition {
+        .numeric(countsDown: false)
+    }
+
+    @available(iOS 16.0, *)
+    var native: ContentTransition {
+        switch self {
+        case .identity: return .identity
+        case .opacity: return .opacity
+        case .interpolate: return .interpolate
+        case .numeric(let countsDown): return .numericText(countsDown: countsDown)
+        }
+    }
+}
+
+extension View {
+    /// `.onSubmit { }` (iOS 15) — native from 15. On 14 the return key cannot
+    /// be observed from SwiftUI, so the action is dropped there.
+    @ViewBuilder
+    func compat14OnSubmit(_ action: @escaping () -> Void) -> some View {
+        if #available(iOS 15.0, *) {
+            self.onSubmit(action)
+        } else {
+            self
+        }
+    }
+
+    /// `.submitLabel(_:)` (iOS 15) — native from 15.
+    @ViewBuilder
+    func compat14SubmitLabel(_ label: Compat14SubmitLabel) -> some View {
+        if #available(iOS 15.0, *) {
+            self.submitLabel(label.native)
+        } else {
+            self
+        }
+    }
+
+    /// `.textInputAutocapitalization(_:)` (iOS 15) — native from 15. On 14 the
+    /// keyboard keeps its default sentence capitalisation.
+    @ViewBuilder
+    func compat14TextInputAutocapitalization(_ style: Compat14TextInputAutocapitalization) -> some View {
+        if #available(iOS 15.0, *) {
+            self.textInputAutocapitalization(style.native)
+        } else {
+            self
+        }
+    }
+
+    /// `.textInputAutocapitalization(nil)` spelling.
+    @ViewBuilder
+    func compat14TextInputAutocapitalization(_ style: Compat14TextInputAutocapitalization?) -> some View {
+        if #available(iOS 15.0, *) {
+            self.textInputAutocapitalization(style?.native)
+        } else {
+            self
+        }
+    }
+
+    /// `.interactiveDismissDisabled(_:)` (iOS 15) — native from 15. On 14 the
+    /// sheet can still be swiped away; callers that must not lose input run
+    /// their own confirmation on dismiss.
+    @ViewBuilder
+    func compat14InteractiveDismissDisabled(_ disabled: Bool = true) -> some View {
+        if #available(iOS 15.0, *) {
+            self.interactiveDismissDisabled(disabled)
+        } else {
+            self
+        }
+    }
+
+    /// `.dynamicTypeSize(_:)` (iOS 15) — native from 15; on 14 it maps onto the
+    /// `sizeCategory` environment key so an explicit size still takes effect.
+    @ViewBuilder
+    func compat14DynamicTypeSize(_ size: Compat14DynamicTypeSize) -> some View {
+        if #available(iOS 15.0, *) {
+            self.dynamicTypeSize(size.native)
+        } else {
+            self.environment(\.sizeCategory, size.sizeCategory)
+        }
+    }
+
+    /// `.contentTransition(_:)` (iOS 16) — native from 16; below that the
+    /// content swaps without a transition.
+    @ViewBuilder
+    func compat14ContentTransition(_ transition: Compat14ContentTransition) -> some View {
+        if #available(iOS 16.0, *) {
+            self.contentTransition(transition.native)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Programmatic (path-driven) navigation — iOS 16
+//
+// `NavigationStack(path:)` + `NavigationPath` are iOS 16. The app drives its
+// compact layout entirely through the path (row taps call
+// `commitNavigationPath`), so a plain `NavigationView` fallback would lose
+// every push. The shim therefore keeps the *path* as the source of truth and
+// maps it onto the two eras:
+//
+//   iOS 16+  NavigationStack(path:) — byte-for-byte the original behaviour,
+//            including the typed `navigationDestination` registration.
+//   14 / 15  NavigationView(.stack) + one hidden `NavigationLink(isActive:)`
+//            that is active exactly while the path is non-empty and pushes
+//            `destination(path.last)`. System back / swipe sets the link
+//            inactive, which pops the path — the same state machine, driven by
+//            UIKit instead of the stack.
+//
+// The path element type is generic, so the call sites keep their concrete
+// element (`String` session ids in ContentView, `SettingsDestination` in the
+// settings sheet) and no `AnyHashable` erasure is needed.
+struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: View {
+    @Binding private var path: [Element]
+    private let content: () -> Content
+    private let destination: (Element) -> Destination
+
+    init(path: Binding<[Element]>,
+         @ViewBuilder content: @escaping () -> Content,
+         @ViewBuilder destination: @escaping (Element) -> Destination) {
+        self._path = path
+        self.content = content
+        self.destination = destination
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack(path: $path) {
+                content()
+                    .navigationDestination(for: Element.self) { destination($0) }
+            }
+        } else {
+            NavigationView {
+                ZStack {
+                    content()
+                    // Pushes the top of the path. Hidden (zero-size) so it
+                    // never affects the list layout.
+                    NavigationLink(
+                        isActive: Binding(
+                            get: { !path.isEmpty },
+                            set: { active in
+                                if !active, !path.isEmpty { path.removeLast() }
+                            }
+                        ),
+                        destination: {
+                            if let top = path.last {
+                                destination(top)
