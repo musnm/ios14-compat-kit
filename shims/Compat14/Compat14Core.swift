@@ -334,3 +334,583 @@ enum Compat14FocusBinding {
         )
     }
 }
+
+// MARK: - String.LocalizationValue — iOS 15
+//
+// A localization adapter keyed on `String.LocalizationValue` (iOS 15) has two
+// jobs: (a) accept a plain literal, and (b) accept an interpolated literal,
+// turning the interpolation into a format key ("%lld chats") plus arguments.
+// Both are expressible with a custom `ExpressibleByStringInterpolation` type, so
+// call sites keep their exact spelling:
+//
+//     AppLocalized("Chats")            // literal
+//     AppLocalized("\(n) chats")       // interpolation -> key "%lld chats", args [n]
+//
+// Resolution goes through NSLocalizedString on the caller-supplied bundle and
+// then String(format:) — the same two steps `String(localized:)` performs, and
+// the reason String Catalog entries (which store "%lld chats") keep working.
+
+struct Compat14LocalizationValue {
+    /// The localization key, with `%@`/`%lld`-style placeholders where the
+    /// source had interpolations.
+    let key: String
+    /// Values for those placeholders, in source order.
+    let arguments: [CVarArg]
+
+    init(_ key: String) {
+        self.key = key
+        self.arguments = []
+    }
+
+    init(key: String, arguments: [CVarArg]) {
+        self.key = key
+        self.arguments = arguments
+    }
+
+    /// The resolved string for `bundle`, or the key itself when the table has no
+    /// entry (so callers can fall back, like Foundation does).
+    func resolved(in bundle: Bundle, comment: StaticString? = nil) -> String {
+        let table = bundle.localizedString(forKey: key, value: nil, table: nil)
+        // `localizedString(forKey:value:table:)` returns the key when missing;
+        // formatting an unknown key would print the placeholders verbatim,
+        // which is exactly what Foundation does too.
+        guard !arguments.isEmpty else { return table }
+        return String(format: table, arguments: arguments)
+    }
+}
+
+extension Compat14LocalizationValue: ExpressibleByStringLiteral {
+    init(stringLiteral value: String) {
+        self.init(value)
+    }
+}
+
+extension Compat14LocalizationValue: ExpressibleByStringInterpolation {
+    init(stringInterpolation: StringInterpolation) {
+        self.init(key: stringInterpolation.key, arguments: stringInterpolation.arguments)
+    }
+
+    struct StringInterpolation: StringInterpolationProtocol {
+        var key = ""
+        var arguments: [CVarArg] = []
+
+        init(literalCapacity: Int, interpolationCount: Int) {
+            key.reserveCapacity(literalCapacity + interpolationCount * 2)
+            arguments.reserveCapacity(interpolationCount)
+        }
+
+        mutating func appendLiteral(_ literal: String) {
+            key += literal
+        }
+
+        // The overload set mirrors String.LocalizationValue's format
+        // specifiers so the generated keys match the String Catalog.
+        mutating func appendInterpolation(_ value: String) {
+            key += "%@"
+            arguments.append(value)
+        }
+
+        mutating func appendInterpolation(_ value: Substring) {
+            key += "%@"
+            arguments.append(String(value))
+        }
+
+        mutating func appendInterpolation(_ value: Int) {
+            key += "%lld"
+            arguments.append(value)
+        }
+
+        mutating func appendInterpolation(_ value: Int64) {
+            key += "%lld"
+            arguments.append(value)
+        }
+
+        mutating func appendInterpolation(_ value: UInt) {
+            key += "%llu"
+            arguments.append(value)
+        }
+
+        mutating func appendInterpolation(_ value: Double) {
+            key += "%lf"
+            arguments.append(value)
+        }
+
+        mutating func appendInterpolation(_ value: CGFloat) {
+            key += "%lf"
+            arguments.append(Double(value))
+        }
+
+        mutating func appendInterpolation(_ value: Bool) {
+            key += "%@"
+            arguments.append(value ? "true" : "false")
+        }
+
+        /// Anything else (enums, optionals, custom structs) is stringified —
+        /// the same fallback `String(describing:)` gives the SDK path for
+        /// non-CVarArg interpolations.
+        mutating func appendInterpolation<T>(_ value: T) {
+            key += "%@"
+            arguments.append(String(describing: value))
+        }
+    }
+}
+
+// MARK: - WKWebView.callAsyncJavaScript(_:arguments:in:contentWorld:) — iOS 15.
+//
+// `callAsyncJavaScript` is the only API that runs a JS *function body* — with
+// `return`, `await`, and a value handed back through the bridge. It does not
+// exist on 14, and `evaluateJavaScript` (iOS 8) evaluates a *script*: a bare
+// `return` is a syntax error there, and a Promise cannot be awaited across the
+// bridge at all.
+//
+// The shim therefore, on 14:
+//   1. wraps the body in an async IIFE so `return`/`await` are legal,
+//   2. parks the settled {ok, value} in a JS-side table keyed by a per-call
+//      token (a Promise cannot be observed from Swift),
+//   3. polls that table with a 20 ms cadence until it is settled or the
+//      deadline passes.
+// Values cross the bridge JSON-encoded, which matches what the 15+ API returns
+// for the types in common use (String, numbers, NSDictionary/NSArray). A value
+// JSON cannot represent degrades to `String(value)` instead of throwing.
+enum Compat14WebKitError: LocalizedError {
+    case timeout(TimeInterval)
+    case javascript(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .timeout(let seconds):
+            return "JavaScript did not settle within \(Int(seconds))s"
+        case .javascript(let message):
+            return message
+        }
+    }
+}
+
+extension WKWebView {
+    /// `WKWebView.evaluateJavaScript(_:)` bridged to async/await (the async
+    /// import of the iOS 8 completion-handler form).
+    @MainActor
+    func compatEvaluateJavaScript(_ script: String) async throws -> Any? {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Any?, Error>) in
+            self.evaluateJavaScript(script) { value, error in
+                if let error = error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: value)
+                }
+            }
+        }
+    }
+
+    /// Drop-in for `callAsyncJavaScript(_:arguments:in:contentWorld:)` with an
+    /// empty `arguments` dictionary and `.page` world — the only shape a
+    /// browser-automation call site needs.
+    @MainActor
+    func compatCallAsyncJavaScript(_ body: String,
+                                   timeout: TimeInterval = 30) async throws -> Any? {
+        if #available(iOS 15.0, *) {
+            return try await self.callAsyncJavaScript(body, arguments: [:], contentWorld: .page)
+        }
+
+        let token = "c14" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let launch = """
+        window.__compat14Eval = window.__compat14Eval || {};
+        (function () {
+            var token = '\(token)';
+            function settle(ok, value) {
+                window.__compat14Eval[token] = {
+                    done: true,
+                    ok: ok,
+                    value: (value === undefined ? null : value)
+                };
+            }
+            try {
+                var p = (async function () {
+        \(body)
+                })();
+                Promise.resolve(p).then(
+                    function (v) { settle(true, v); },
+                    function (e) { settle(false, String((e && e.message) || e)); }
+                );
+            } catch (e) {
+                settle(false, String((e && e.message) || e));
+            }
+        })();
+        'started';
+        """
+        _ = try? await compatEvaluateJavaScript(launch)
+
+        let read = """
+        (function () {
+            var store = window.__compat14Eval || {};
+            var r = store['\(token)'];
+            if (!r || !r.done) { return 'PENDING'; }
+            delete store['\(token)'];
+            if (!r.ok) { return 'ERROR:' + r.value; }
+            try { return 'VALUE:' + JSON.stringify(r.value === undefined ? null : r.value); }
+            catch (e) { return 'VALUE:' + JSON.stringify(String(r.value)); }
+        })()
+        """
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let raw = try await compatEvaluateJavaScript(read)
+            if let line = raw as? String {
+                if line == "PENDING" {
+                    // Still running — poll again.
+                } else if line.hasPrefix("ERROR:") {
+                    throw Compat14WebKitError.javascript(String(line.dropFirst("ERROR:".count)))
+                } else if line.hasPrefix("VALUE:") {
+                    let payload = String(line.dropFirst("VALUE:".count))
+                    guard let data = payload.data(using: .utf8) else { return nil }
+                    return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+                } else {
+                    return line
+                }
+            }
+            if Date() >= deadline {
+                throw Compat14WebKitError.timeout(timeout)
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+}
+
+// MARK: - Locale.Language.languageCode — iOS 16
+//
+// iOS 16 exposes `Locale.language` (a `Locale.Language`) with
+// `.languageCode`/`.script`/`.region`. On 14 the same information has to be
+// taken out of the identifier, which is exactly what the 16 accessors parse
+// anyway. Parsing (rather than the deprecated `Locale.languageCode`) keeps the
+// build warning-free.
+
+extension Locale {
+    /// Bare language subtag — "en" for "en-US", "zh" for "zh-Hans-CN".
+    var compat14LanguageCode: String? {
+        // Legacy identifiers use "_" and may carry a "@keyword" suffix.
+        var raw = identifier.replacingOccurrences(of: "_", with: "-")
+        if let at = raw.firstIndex(of: "@") {
+            raw = String(raw[raw.startIndex..<at])
+        }
+        guard let first = raw.split(separator: "-").first, !first.isEmpty else { return nil }
+        let code = String(first).lowercased()
+        // "und" (undetermined) is the BCP-47 placeholder; report it as unknown.
+        return code == "und" ? nil : code
+    }
+}
+
+// MARK: - URLSession.bytes(for:) / AsyncBytes.lines — iOS 15
+//
+// Streaming LLM providers consume every response as `AsyncBytes.lines`: one SSE
+// line at a time, delivered while the body is still arriving (token streaming
+// depends on that — buffering the whole body would stall the UI until the last
+// byte).
+//
+// iOS 14 has no async body stream, so `Compat14BytesLoader` is a
+// `URLSessionDataDelegate` that splits incoming chunks on `\n` and yields
+// complete lines through an `AsyncThrowingStream`. The stream is single-pass,
+// exactly like `AsyncBytes`, and cancelling the consumer (breaking out of the
+// `for try await`) cancels the task via `onTermination`.
+
+struct Compat14AsyncBytes {
+    fileprivate let loader: Compat14BytesLoader
+
+    /// The body as `String` lines, without their terminators.
+    var lines: Compat14LineSequence { Compat14LineSequence(stream: loader.lineStream) }
+}
+
+struct Compat14LineSequence: AsyncSequence {
+    typealias Element = String
+    let stream: AsyncThrowingStream<String, Error>
+
+    func makeAsyncIterator() -> AsyncThrowingStream<String, Error>.AsyncIterator {
+        stream.makeAsyncIterator()
+    }
+}
+
+final class Compat14BytesLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let request: URLRequest
+    private let configuration: URLSessionConfiguration
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var lineBuffer = Data()
+    private var responseContinuation: CheckedContinuation<URLResponse, Error>?
+
+    let lineStream: AsyncThrowingStream<String, Error>
+    private let continuation: AsyncThrowingStream<String, Error>.Continuation
+
+    /// `lineStream` is created in the initialiser (before the task starts) so
+    /// data arriving before the first `makeAsyncIterator()` is buffered, not
+    /// lost. `self` cannot be captured inside a stored-property initialiser
+    /// expression, so the termination handler is attached right after
+    /// `super.init()`.
+    init(request: URLRequest, configuration: URLSessionConfiguration) {
+        self.request = request
+        self.configuration = configuration
+        var captured: AsyncThrowingStream<String, Error>.Continuation?
+        self.lineStream = AsyncThrowingStream<String, Error> { continuation in
+            captured = continuation
+        }
+        // The build closure above runs synchronously, so the continuation exists.
+        self.continuation = captured!
+        super.init()
+        // `AsyncThrowingStream` itself has no `onTermination` setter — only its
+        // continuation does.
+        self.continuation.onTermination = { [weak self] _ in
+            self?.cancel()
+        }
+    }
+
+    /// Starts the task and suspends until the response head arrives, so the
+    /// caller can inspect the status code before consuming the body — the same
+    /// contract as `URLSession.bytes(for:)`.
+    func start() async throws -> URLResponse {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URLResponse, Error>) in
+            responseContinuation = continuation
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+            self.session = session
+            let task = session.dataTask(with: request)
+            self.task = task
+            task.resume()
+        }
+    }
+
+    // MARK: URLSessionDataDelegate
+
+    func urlSession(_ session: URLSession,
+                    dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        responseContinuation?.resume(returning: response)
+        responseContinuation = nil
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lineBuffer.append(data)
+        emitBufferedLines()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // A final line without a trailing newline still counts.
+        if !lineBuffer.isEmpty, let line = String(data: lineBuffer, encoding: .utf8) {
+            self.continuation.yield(line)
+        }
+        lineBuffer.removeAll()
+        if let error = error {
+            self.continuation.finish(throwing: error)
+        } else {
+            self.continuation.finish()
+        }
+        session.finishTasksAndInvalidate()
+        self.task = nil
+        self.session = nil
+    }
+
+    // MARK: Internals
+
+    private func emitBufferedLines() {
+        while let newline = lineBuffer.firstIndex(of: 0x0A) {
+            var lineData = lineBuffer[lineBuffer.startIndex..<newline]
+            lineBuffer.removeSubrange(lineBuffer.startIndex...newline)
+            if lineData.last == 0x0D { lineData = lineData.dropLast() }
+            if let line = String(data: Data(lineData), encoding: .utf8) {
+                self.continuation.yield(line)
+            }
+        }
+    }
+
+    private func cancel() {
+        task?.cancel()
+        session?.invalidateAndCancel()
+        task = nil
+        session = nil
+    }
+}
+
+extension URLSession {
+    /// `URLSession.bytes(for:delegate:)` for iOS 14. The `delegate:` parameter is
+    /// intentionally absent: `URLSessionTaskDelegate` is itself an iOS 15 type
+    /// and no call site passes one.
+    func compat14Bytes(for request: URLRequest) async throws -> (Compat14AsyncBytes, URLResponse) {
+        let loader = Compat14BytesLoader(request: request, configuration: configuration)
+        let response = try await loader.start()
+        return (Compat14AsyncBytes(loader: loader), response)
+    }
+}
+
+// MARK: - NotificationCenter.notifications(named:) — iOS 15
+//
+// The async notification sequence is iOS 15; `addObserver` is not. The wrapper
+// mirrors the 15 API closely enough for a `for await note in seq` loop
+// (including `note.object`), and tears the observer down when the consuming
+// task is cancelled — that cancellation is the only reason such a loop ever
+// stops listening.
+
+extension NotificationCenter {
+    func compat14Notifications(named name: Notification.Name,
+                               object: AnyObject? = nil) -> AsyncStream<Notification> {
+        AsyncStream { continuation in
+            let token = addObserver(forName: name, object: object, queue: nil) { note in
+                continuation.yield(note)
+            }
+            continuation.onTermination = { [weak self] _ in
+                self?.removeObserver(token)
+            }
+        }
+    }
+}
+
+// MARK: - Key window — `UIWindowScene.keyWindow` is iOS 15
+//
+// Every "present from the top-most window" helper uses
+// `connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first`,
+// which is the iOS 15 accessor. On 14 the key window is whatever visible window
+// reports `isKeyWindow`.
+
+enum Compat14AppWindow {
+    /// The key window across all scenes, or the first visible window when no
+    /// window claims key status (e.g. during a transition).
+    static var key: UIWindow? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        return windows.first(where: { $0.isKeyWindow })
+            ?? windows.first(where: { !$0.isHidden })
+    }
+}
+
+// MARK: - UIKeyCommand.wantsPriorityOverSystemBehavior — iOS 15
+
+extension UIKeyCommand {
+    /// Marks the command as outranking the system's own bindings (iOS 15+).
+    /// Below 15 the property does not exist, so hardware-keyboard commands fall
+    /// back to the pre-15 behaviour: the system wins for keys it claims (⌘
+    /// shortcuts it does not use are unaffected).
+    func compat14PrioritizeOverSystem() {
+        if #available(iOS 15.0, *) {
+            wantsPriorityOverSystemBehavior = true
+        }
+    }
+}
+
+// MARK: - Decimal formatting — `FormatStyle` is iOS 15
+//
+// `Decimal.formatted(_:)` does not exist below 15. The three shapes in common
+// use map straight onto NumberFormatter.
+
+extension Decimal {
+    /// `.number` style with the locale's separators.
+    func compat14DecimalString(locale: Locale = .current) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = locale
+        return formatter.string(from: self as NSDecimalNumber) ?? "\(self)"
+    }
+
+    /// `.currency(code:)` — symbol and minor digits of `code`, no conversion.
+    func compat14CurrencyString(code: String, locale: Locale = .current) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = code
+        formatter.locale = locale
+        return formatter.string(from: self as NSDecimalNumber) ?? "\(self)"
+    }
+
+    /// `.number.notation(.compactName)` — 1.2K / 3.4M / 5.6B, one decimal.
+    func compat14CompactDecimalString(locale: Locale = .current) -> String {
+        let value = (self as NSDecimalNumber).doubleValue
+        let magnitude = abs(value)
+        let divisor: Double
+        let suffix: String
+        switch magnitude {
+        case 1_000_000_000...:
+            divisor = 1_000_000_000; suffix = "B"
+        case 1_000_000...:
+            divisor = 1_000_000; suffix = "M"
+        case 1_000...:
+            divisor = 1_000; suffix = "K"
+        default:
+            return compat14DecimalString(locale: locale)
+        }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = locale
+        formatter.maximumFractionDigits = 1
+        formatter.minimumFractionDigits = 0
+        let scaled = (value / divisor) as NSNumber
+        let text = formatter.string(from: scaled) ?? "\(value / divisor)"
+        return text + suffix
+    }
+}
+
+// MARK: - AVAsset metadata — `load(_:)` / `loadTracks(withMediaType:)` are iOS 15
+//
+// The synchronous accessors are deprecated on 16+ but present all the way back
+// to iOS 4; they are what the async loaders are implemented on top of. Kept in
+// one place so the call sites stay declarative.
+
+enum Compat14MediaLoader {
+    /// `AVAsset.load(.duration)`, or nil when the duration is not usable.
+    static func duration(of asset: AVAsset) -> CMTime? {
+        let value = asset.duration
+        return value.isValid ? value : nil
+    }
+
+    /// `AVAsset.load(.tracks)`.
+    static func tracks(of asset: AVAsset) -> [AVAssetTrack] {
+        asset.tracks
+    }
+
+    /// `AVAsset.loadTracks(withMediaType:)`.
+    static func tracks(of asset: AVAsset, mediaType: AVMediaType) -> [AVAssetTrack] {
+        asset.tracks(withMediaType: mediaType)
+    }
+
+    /// `AVAssetTrack.load(.formatDescriptions)`.
+    static func formatDescriptions(of track: AVAssetTrack) -> [CMFormatDescription] {
+        (track.formatDescriptions as? [CMFormatDescription]) ?? []
+    }
+
+    /// `AVAssetTrack.load(.naturalSize)`.
+    static func naturalSize(of track: AVAssetTrack) -> CGSize {
+        track.naturalSize
+    }
+}
+
+// MARK: - Publisher.values — iOS 15
+//
+// `Publisher.values` (an `AsyncPublisher`) is iOS 15. Bridging through
+// `AsyncStream` + `sink` gives the same element sequence on 14: the
+// subscription is cancelled when the consumer stops (task cancellation, or
+// breaking out of the `for await`).
+
+struct Compat14AsyncPublisher<Upstream: Publisher>: AsyncSequence {
+    typealias Element = Upstream.Output
+    typealias AsyncIterator = AsyncStream<Upstream.Output>.AsyncIterator
+
+    let stream: AsyncStream<Upstream.Output>
+
+    func makeAsyncIterator() -> AsyncStream<Upstream.Output>.AsyncIterator {
+        stream.makeAsyncIterator()
+    }
+}
+
+extension Publisher {
+    /// `self.values` for iOS 14. Completion of the upstream finishes the stream.
+    var compat14Values: Compat14AsyncPublisher<Self> {
+        // The subscription lives in a box: `onTermination` is a @Sendable
+        // closure, so it may not capture a mutable local.
+        let box = Compat14TaskBox<AnyCancellable>()
+        let stream = AsyncStream<Self.Output> { continuation in
+            box.value = self.sink(
+                receiveCompletion: { _ in continuation.finish() },
+                receiveValue: { continuation.yield($0) }
+            )
+            continuation.onTermination = { _ in box.value?.cancel() }
+        }
+        return Compat14AsyncPublisher(stream: stream)
+    }
+}
