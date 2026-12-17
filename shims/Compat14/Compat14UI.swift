@@ -1,6 +1,6 @@
 //
 //  Compat14UI.swift
-//  iOS 14 back-compat layer — part 2: SwiftUI view modifiers.
+//  ios14-compat-kit — part 2: SwiftUI view modifiers.
 //
 //  Every symbol here is a `compat14...` twin of an iOS 15+ modifier so the
 //  migration is a rename plus, in a few cases, a documented visual downgrade.
@@ -68,8 +68,8 @@ private struct Compat14BorderedButtonBody: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             // `PrimitiveButtonStyleConfiguration.isPressed` does not exist on
-            // this SDK, so the pressed-state dim is dropped; the tap target and
-            // colours are unchanged.
+            // the legacy SDK surface, so the pressed-state dim is dropped; the
+            // tap target and colours are unchanged.
             .onTapGesture { configuration.trigger() }
     }
 }
@@ -80,17 +80,17 @@ private struct Compat14BorderedButtonBody: View {
 // clipped, never the content — which is what the iOS 15 modifier guarantees.
 
 extension View {
-    /// `Color` overload — every call site passes a leading-dot colour
+    /// `Color` overload — call sites pass a leading-dot colour
     /// (`.orange`, `.white.opacity(0.15)`, ...), which needs a concrete base type
     /// to resolve, so the parameter cannot be a bare `View` generic.
     @ViewBuilder
     func compatBackground<S: Shape>(_ bar: Color, in shape: S) -> some View {
         // [T-ios26-settings-hang] `background(_:in:)` (iOS 15+) routes through
         // the shape-background renderer, which on iOS 26/27 re-resolves a glass
-        // material for every row icon on every layout pass. The settings sheet
-        // has ~20 of them and the watchdog killed the app after 10 s of
-        // main-thread work in exactly that path. `background(_:)` + `clipShape`
-        // paints the same pixels without the material pass.
+        // material for every row icon on every layout pass. A settings sheet
+        // with ~20 of them can hang the main thread long enough for the
+        // watchdog. `background(_:)` + `clipShape` paints the same pixels
+        // without the material pass.
         self.background(bar).clipShape(shape)
     }
 
@@ -102,14 +102,12 @@ extension View {
 
 // MARK: - .safeAreaInset(edge:...) — iOS 15
 //
-// Layout-accurate for the vertical case (the only one used in this app): the
-// inset view is stacked before/after the content in a VStack, which is what
-// safeAreaInset does for non-scrolling content. It is NOT identical for
-// ScrollViews (iOS 14 has no scroll-view safe-area insets); those call sites
-// already add manual bottom padding, so the result matches.
+// Layout-accurate for the vertical case: the inset view is stacked before/after
+// the content in a VStack, which is what safeAreaInset does for non-scrolling
+// content. It is NOT identical for ScrollViews (iOS 14 has no scroll-view
+// safe-area insets); those call sites need manual padding.
 
-/// `VerticalEdge` itself is iOS 15. The only edges used by the app are
-/// top/bottom, so the compat layer carries its own two-case enum.
+/// `VerticalEdge` itself is iOS 15. Only top/bottom are modelled.
 enum Compat14VerticalEdge {
     case top, bottom
 
@@ -262,9 +260,6 @@ struct Compat14TaskModifier: ViewModifier {
 
     @StateObject private var holder = Compat14TaskHolder()
 
-    /// Explicit init: the memberwise one is private because `holder` is, and the
-    /// `compatTask` helper that calls this lives in this same file only by
-    /// coincidence of layout — keep it callable.
     init(priority: TaskPriority, action: @escaping @Sendable () async -> Void) {
         self.priority = priority
         self.action = action
@@ -335,9 +330,8 @@ extension View {
 
 // MARK: - TimelineView — iOS 15
 //
-// `.animation` is approximated with a 30 Hz timer (enough for the spinning-arc
-// use it has here); `.periodic(from:by:)` uses the requested interval. The
-// context type exposes only `.date`, which is all the app reads.
+// `.animation` is approximated with a 30 Hz timer; `.periodic(from:by:)` uses
+// the requested interval. The context type exposes only `.date`.
 
 struct Compat14TimelineContext {
     let date: Date
@@ -403,8 +397,8 @@ struct Compat14TimelineView<Content: View>: View {
 // MARK: - AsyncImage — iOS 15
 //
 // Same `phase` shape as the SDK (.empty / .success(Image) / .failure), backed by
-// URLSession. No caching here: the host app's own media tile path has its
-// cache, and this shim only serves the "any other http(s) image" fallback.
+// URLSession. No caching: a host app usually has its own media cache, and this
+// shim only serves the "any other http(s) image" fallback.
 
 enum Compat14AsyncImagePhase {
     case empty
@@ -514,7 +508,7 @@ extension View {
 
 // MARK: - .scrollContentBackground — iOS 16
 //
-// iOS 14 lists always paint their own background, and the call sites use the
+// iOS 14 lists always paint their own background, and call sites use the
 // modifier to suppress it. There is no per-list control before 16, so this is
 // accepted and ignored; the rows still draw on the system list background.
 
@@ -746,23 +740,21 @@ extension View {
 
 // MARK: - Programmatic (path-driven) navigation — iOS 16
 //
-// `NavigationStack(path:)` + `NavigationPath` are iOS 16. The app drives its
-// compact layout entirely through the path (row taps call
-// `commitNavigationPath`), so a plain `NavigationView` fallback would lose
-// every push. The shim therefore keeps the *path* as the source of truth and
-// maps it onto the two eras:
+// `NavigationStack(path:)` + `NavigationPath` are iOS 16. A path-driven layout
+// pushes by mutating the path, so a plain `NavigationView` fallback would lose
+// every push. This shim keeps the *path* as the source of truth and maps it
+// onto the two eras:
 //
-//   iOS 16+  NavigationStack(path:) — byte-for-byte the original behaviour,
-//            including the typed `navigationDestination` registration.
+//   iOS 16+  NavigationStack(path:) — the original behaviour, including the
+//            typed `navigationDestination` registration.
 //   14 / 15  NavigationView(.stack) + one hidden `NavigationLink(isActive:)`
 //            that is active exactly while the path is non-empty and pushes
 //            `destination(path.last)`. System back / swipe sets the link
 //            inactive, which pops the path — the same state machine, driven by
 //            UIKit instead of the stack.
 //
-// The path element type is generic, so the call sites keep their concrete
-// element (`String` session ids in ContentView, `SettingsDestination` in the
-// settings sheet) and no `AnyHashable` erasure is needed.
+// The path element type is generic, so call sites keep their concrete element
+// and no `AnyHashable` erasure is needed.
 struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: View {
     @Binding private var path: [Element]
     private let content: () -> Content
@@ -817,8 +809,8 @@ struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: V
 // ============================================================================
 // MARK: - Native-first wrappers (version branches, not downgrades)
 //
-// Everything below is a *branch*: iOS 15+ calls the SDK API verbatim (what the
-// app shipped before the iOS 14 port), iOS 14 uses the UIKit equivalent.
+// Everything below is a *branch*: iOS 15+ calls the SDK API verbatim, iOS 14
+// uses the UIKit equivalent.
 //
 //     .swipeActions         -> native SwiftUI     / interactive swipe row
 //     .alert                -> native SwiftUI     / UIAlertController(.alert)
@@ -827,13 +819,12 @@ struct Compat14PathStack<Element: Hashable, Content: View, Destination: View>: V
 //     .ultraThinMaterial    -> native Material    / UIVisualEffectView blur
 //     .foregroundStyle      -> native ShapeStyle  / alpha-mask gradient
 //     .tint                 -> native .tint       / .accentColor
-//     .animation(_, value:) -> native everywhere (no wrapper; iOS 13 API)
 // ============================================================================
 
 // MARK: - Runtime probe
 
 enum Compat14Runtime {
-    /// True on every OS this app is likely to run on except iOS 14 itself.
+    /// True on every OS this kit is likely to run on except iOS 14 itself.
     static var isIOS15OrLater: Bool {
         if #available(iOS 15.0, *) { return true }
         return false
@@ -863,338 +854,3 @@ enum CompatHorizontalEdge {
         }
     }
 }
-
-// MARK: - Swipe actions
-//
-// Call sites describe their actions as data instead of Views. That is what
-// makes a faithful iOS 14 rendering possible: the system swipe button is
-// (title, symbol, colour, enabled) and nothing else, so the same struct can
-// drive `.swipeActions` on 15+ and the interactive reveal on 14.
-
-struct CompatSwipeAction: Identifiable {
-    let id = UUID()
-    var title: String
-    var systemImage: String?
-    var role: CompatButtonRole
-    var tint: Color?
-    var isEnabled: Bool = true
-    let handler: () -> Void
-
-    init(_ title: String,
-         systemImage: String? = nil,
-         role: CompatButtonRole = .default,
-         tint: Color? = nil,
-         action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.role = role
-        self.tint = tint
-        self.handler = action
-    }
-
-    /// Source-compatible stand-in for `.disabled(_:)` on the generated button.
-    func disabled(_ flag: Bool) -> CompatSwipeAction {
-        var copy = self
-        copy.isEnabled = !flag
-        return copy
-    }
-
-    /// The colour the system would paint this action with: destructive red,
-    /// the explicit tint, or the default grey.
-    var resolvedTint: Color {
-        if let tint { return tint }
-        switch role {
-        case .destructive: return Color.red
-        case .cancel: return Color(UIColor.systemGray)
-        case .default: return Color(UIColor.systemGray)
-        }
-    }
-
-    @ViewBuilder
-    var label: some View {
-        if let systemImage {
-            Label(title, systemImage: systemImage)
-        } else {
-            Text(title)
-        }
-    }
-
-    @available(iOS 15.0, *)
-    var buttonRole: ButtonRole? {
-        switch role {
-        case .destructive: return .destructive
-        case .cancel: return .cancel
-        case .default: return nil
-        }
-    }
-
-    /// The exact `Button` SwiftUI's `.swipeActions` expects on iOS 15+.
-    @available(iOS 15.0, *)
-    @ViewBuilder
-    var nativeButton: some View {
-        if let role = buttonRole {
-            Button(role: role) {
-                handler()
-            } label: {
-                label
-            }
-            .tint(resolvedTint)
-            .disabled(!isEnabled)
-        } else {
-            Button {
-                handler()
-            } label: {
-                label
-            }
-            .tint(resolvedTint)
-            .disabled(!isEnabled)
-        }
-    }
-}
-
-@resultBuilder
-struct CompatSwipeActionsBuilder {
-    static func buildBlock(_ components: [CompatSwipeAction]...) -> [CompatSwipeAction] {
-        components.flatMap { $0 }
-    }
-    static func buildExpression(_ element: CompatSwipeAction) -> [CompatSwipeAction] {
-        [element]
-    }
-    static func buildOptional(_ component: [CompatSwipeAction]?) -> [CompatSwipeAction] {
-        component ?? []
-    }
-    static func buildEither(first component: [CompatSwipeAction]) -> [CompatSwipeAction] {
-        component
-    }
-    static func buildEither(second component: [CompatSwipeAction]) -> [CompatSwipeAction] {
-        component
-    }
-    static func buildArray(_ components: [[CompatSwipeAction]]) -> [CompatSwipeAction] {
-        components.flatMap { $0 }
-    }
-    static func buildLimitedAvailability(_ component: [CompatSwipeAction]) -> [CompatSwipeAction] {
-        component
-    }
-}
-
-extension View {
-    /// `.swipeActions` — native on iOS 15+, interactive swipe row on iOS 14.
-    @ViewBuilder
-    func compatSwipeActions(edge: CompatHorizontalEdge = .trailing,
-                            allowsFullSwipe: Bool = true,
-                            @CompatSwipeActionsBuilder actions: @escaping () -> [CompatSwipeAction]) -> some View {
-        if #available(iOS 15.0, *) {
-            self.swipeActions(edge: edge.native, allowsFullSwipe: allowsFullSwipe) {
-                ForEach(actions()) { action in
-                    action.nativeButton
-                }
-            }
-        } else {
-            self.modifier(Compat14SwipeRow(edge: edge,
-                                           allowsFullSwipe: allowsFullSwipe,
-                                           actions: actions()))
-        }
-    }
-}
-
-/// iOS 14 replacement for `.swipeActions`: the row translates under a
-/// horizontal drag and the action buttons are revealed from the edge — the
-/// exact interaction the system performs. Buttons use the system metrics
-/// (icon over caption, coloured rounded rectangle, 8pt gap) and full swipe
-/// runs the first action, like UIKit's `UISwipeActionsConfiguration`.
-struct Compat14SwipeRow: ViewModifier {
-    let edge: CompatHorizontalEdge
-    let allowsFullSwipe: Bool
-    let actions: [CompatSwipeAction]
-
-    @State private var offset: CGFloat = 0
-    @State private var dragStart: CGFloat = 0
-    @State private var isDragging = false
-
-    private var ordered: [CompatSwipeAction] {
-        // `swipeActions(edge: .trailing)` paints the first declared action
-        // nearest the edge, so the reveal order is reversed for the HStack.
-        edge == .trailing ? actions.reversed() : actions
-    }
-
-    private var firstDeclared: CompatSwipeAction? {
-        actions.first
-    }
-
-    private func width(for action: CompatSwipeAction) -> CGFloat {
-        let estimated = CGFloat(action.title.count) * 8 + 30
-        return min(132, max(72, estimated))
-    }
-
-    private var actionsWidth: CGFloat {
-        guard !actions.isEmpty else { return 0 }
-        let buttons = actions.reduce(CGFloat(0)) { $0 + width(for: $1) }
-        return buttons + CGFloat(actions.count - 1) * 8 + 8
-    }
-
-    private var revealed: CGFloat {
-        min(max(offset, 0), actionsWidth)
-    }
-
-    func body(content: Content) -> some View {
-        ZStack(alignment: edge == .trailing ? .trailing : .leading) {
-            content
-                .offset(x: edge == .trailing ? -revealed : revealed)
-                .simultaneousGesture(dragGesture)
-
-            if revealed > 0 {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { close() }
-            }
-
-            buttonsRow
-        }
-    }
-
-    private var buttonsRow: some View {
-        HStack(spacing: 8) {
-            ForEach(ordered) { action in
-                button(for: action)
-            }
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 4)
-        .frame(width: revealed, alignment: edge == .trailing ? .trailing : .leading)
-        .clipped()
-        .allowsHitTesting(revealed > 0)
-    }
-
-    private func button(for action: CompatSwipeAction) -> some View {
-        Button {
-            guard action.isEnabled else { return }
-            action.handler()
-            close()
-        } label: {
-            VStack(spacing: 3) {
-                if let systemImage = action.systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                Text(action.title)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundColor(.white)
-            .frame(width: width(for: action))
-            .frame(maxHeight: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(action.resolvedTint)
-            )
-            .opacity(action.isEnabled ? 1 : 0.45)
-        }
-        .buttonStyle(Compat14SwipeButtonStyle())
-    }
-
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                let dx = value.translation.width
-                if !isDragging {
-                    guard abs(dx) > 12, abs(dx) > abs(value.translation.height) else { return }
-                    isDragging = true
-                    dragStart = offset
-                }
-                var next = dragStart + (edge == .trailing ? -dx : dx)
-                if !allowsFullSwipe {
-                    next = min(next, actionsWidth)
-                }
-                offset = max(0, next)
-            }
-            .onEnded { value in
-                let wasDragging = isDragging
-                isDragging = false
-                guard wasDragging else { return }
-                let dx = value.translation.width
-                let next = dragStart + (edge == .trailing ? -dx : dx)
-
-                if allowsFullSwipe, next > actionsWidth * 1.45, let first = firstDeclared, first.isEnabled {
-                    first.handler()
-                    settle(to: 0)
-                    return
-                }
-                if next > actionsWidth * 0.45 {
-                    settle(to: actionsWidth)
-                } else {
-                    settle(to: 0)
-                }
-            }
-    }
-
-    private func settle(to value: CGFloat) {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            offset = value
-            dragStart = value
-        }
-    }
-
-    private func close() {
-        settle(to: 0)
-    }
-}
-
-struct Compat14SwipeButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.72 : 1)
-    }
-}
-
-// MARK: - Alert / confirmation dialog
-//
-// Same idea as swipe actions: the call site describes buttons as data so both
-// branches can render them the way their platform does. On iOS 15+ the wrapper
-// calls SwiftUI's `.alert` / `.confirmationDialog` with a `Button` per action
-// (identical to the pre-port code). On iOS 14 it presents a real
-// `UIAlertController` — alert style for `.alert`, action-sheet style for
-// `.confirmationDialog` — so the system draws the chrome, the blur, the
-// button ordering and the dismissal animation.
-
-struct CompatAlertAction: Identifiable {
-    let id = UUID()
-    var title: String
-    var role: CompatButtonRole
-    var isEnabled: Bool = true
-    let handler: () -> Void
-
-    init(_ title: String, role: CompatButtonRole = .default, action: @escaping () -> Void) {
-        self.title = title
-        self.role = role
-        self.handler = action
-    }
-
-    func disabled(_ flag: Bool) -> CompatAlertAction {
-        var copy = self
-        copy.isEnabled = !flag
-        return copy
-    }
-
-    @available(iOS 15.0, *)
-    @ViewBuilder
-    var nativeButton: some View {
-        switch role {
-        case .destructive:
-            Button(role: .destructive) { handler() } label: { Text(title) }
-                .disabled(!isEnabled)
-        case .cancel:
-            Button(role: .cancel) { handler() } label: { Text(title) }
-                .disabled(!isEnabled)
-        case .default:
-            Button { handler() } label: { Text(title) }
-                .disabled(!isEnabled)
-        }
-    }
-
-    var nativeActionStyle: UIAlertAction.Style {
-        switch role {
-        case .destructive: return .destructive
-        case .cancel: return .cancel
-        case .default: return .default
