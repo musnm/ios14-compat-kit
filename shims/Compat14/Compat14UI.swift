@@ -68,8 +68,8 @@ private struct Compat14BorderedButtonBody: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             // `PrimitiveButtonStyleConfiguration.isPressed` does not exist on
-            // the legacy SDK surface, so the pressed-state dim is dropped; the
-            // tap target and colours are unchanged.
+            // this SDK, so the pressed-state dim is dropped; the tap target and
+            // colours are unchanged.
             .onTapGesture { configuration.trigger() }
     }
 }
@@ -80,17 +80,17 @@ private struct Compat14BorderedButtonBody: View {
 // clipped, never the content — which is what the iOS 15 modifier guarantees.
 
 extension View {
-    /// `Color` overload — call sites pass a leading-dot colour
+    /// `Color` overload — every call site passes a leading-dot colour
     /// (`.orange`, `.white.opacity(0.15)`, ...), which needs a concrete base type
     /// to resolve, so the parameter cannot be a bare `View` generic.
     @ViewBuilder
     func compatBackground<S: Shape>(_ bar: Color, in shape: S) -> some View {
         // [T-ios26-settings-hang] `background(_:in:)` (iOS 15+) routes through
         // the shape-background renderer, which on iOS 26/27 re-resolves a glass
-        // material for every row icon on every layout pass. A settings sheet
-        // with ~20 of them can hang the main thread long enough for the
-        // watchdog. `background(_:)` + `clipShape` paints the same pixels
-        // without the material pass.
+        // material for every row icon on every layout pass. The settings sheet
+        // has ~20 of them and the watchdog killed the app after 10 s of
+        // main-thread work in exactly that path. `background(_:)` + `clipShape`
+        // paints the same pixels without the material pass.
         self.background(bar).clipShape(shape)
     }
 
@@ -102,12 +102,14 @@ extension View {
 
 // MARK: - .safeAreaInset(edge:...) — iOS 15
 //
-// Layout-accurate for the vertical case: the inset view is stacked before/after
-// the content in a VStack, which is what safeAreaInset does for non-scrolling
-// content. It is NOT identical for ScrollViews (iOS 14 has no scroll-view
-// safe-area insets); those call sites need manual padding.
+// Layout-accurate for the vertical case (the only one used in this app): the
+// inset view is stacked before/after the content in a VStack, which is what
+// safeAreaInset does for non-scrolling content. It is NOT identical for
+// ScrollViews (iOS 14 has no scroll-view safe-area insets); those call sites
+// already add manual bottom padding, so the result matches.
 
-/// `VerticalEdge` itself is iOS 15. Only top/bottom are modelled.
+/// `VerticalEdge` itself is iOS 15. The only edges used by the app are
+/// top/bottom, so the compat layer carries its own two-case enum.
 enum Compat14VerticalEdge {
     case top, bottom
 
@@ -260,6 +262,9 @@ struct Compat14TaskModifier: ViewModifier {
 
     @StateObject private var holder = Compat14TaskHolder()
 
+    /// Explicit init: the memberwise one is private because `holder` is, and the
+    /// `compatTask` helper that calls this lives in this same file only by
+    /// coincidence of layout — keep it callable.
     init(priority: TaskPriority, action: @escaping @Sendable () async -> Void) {
         self.priority = priority
         self.action = action
@@ -323,51 +328,3 @@ extension View {
         if #available(iOS 15.0, *) {
             self.task(id: id, priority: priority) { await action() }
         } else {
-            modifier(Compat14TaskIDModifier(id: id, priority: priority, action: action))
-        }
-    }
-}
-
-// MARK: - TimelineView — iOS 15
-//
-// `.animation` is approximated with a 30 Hz timer; `.periodic(from:by:)` uses
-// the requested interval. The context type exposes only `.date`.
-
-struct Compat14TimelineContext {
-    let date: Date
-}
-
-struct Compat14TimelineSchedule {
-    enum Kind {
-        case animation
-        case periodic(interval: TimeInterval)
-    }
-    let kind: Kind
-
-    static var animation: Compat14TimelineSchedule { .init(kind: .animation) }
-    static func periodic(from date: Date, by interval: TimeInterval) -> Compat14TimelineSchedule {
-        .init(kind: .periodic(interval: max(0.01, interval)))
-    }
-
-    var interval: TimeInterval {
-        switch kind {
-        case .animation: return 1.0 / 30.0
-        case .periodic(let i): return i
-        }
-    }
-}
-
-@MainActor
-final class Compat14Ticker: ObservableObject {
-    private var timer: Timer?
-    func start(interval: TimeInterval, tick: @escaping () -> Void) {
-        stop()
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in tick() }
-        if let t = timer { RunLoop.main.add(t, forMode: .common) }
-    }
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-    }
-    deinit { timer?.invalidate() }
-}
