@@ -53,11 +53,11 @@ shims/
     │                                 Notification、key window、Decimal、AVAsset、Publisher
     ├── Compat14UI.swift              视图修饰符：buttonStyle、safeAreaInset、refreshable、
     │                                 task、TimelineView、AsyncImage、swipeActions、
-    │                                 alert、searchable、Material 背景
+    │                                 alert、searchable、Material 背景、UIHostingConfiguration
     └── Compat14Views.swift           controlSize、overlay/background 对齐、AVFoundation
                                       异步加载、drop target、系统色
 
-tools/                          # 9 个脚本，全部可用 COMPAT_ROOT 指向任意工程
+tools/                          # 10 个脚本，全部可用 COMPAT_ROOT 指向任意工程
 docs/METHOD.md                  # 降级方法论：顺序、陷阱、为什么这样排序
 examples/walkthrough.md         # 逐步演练（含 fixture）
 ```
@@ -132,6 +132,19 @@ python3 tools/ios14_migrate.py --root /path/to/project --step fs1
 同一步跑两次，第二次零改动。这也是 CI 的断言之一。
 `tools/ios14_fix_manual.py` 用另一种方式保证安全：每个替换断言 `old` 在文件里**恰好出现一次**，
 0 次（已应用/代码移动）和 2 次以上（目标歧义）都跳过，绝不猜。
+
+### 大文件的两段式写入
+
+`shims/Compat14/Compat14UI.swift` 约 1983 行 / 68 KB。单个 contents-API 写入这个体积不可靠，
+所以仓库里它由两段拼接：A 段到 `// MARK: - .searchable` 之前，B 段从该 MARK 到文件末尾。
+
+```sh
+python3 tools/assemble_ui.py --check          # 只核查
+python3 tools/assemble_ui.py --apply          # 拼合并写回
+```
+
+`assemble_ui.py` 带一个字符串感知的括号平衡检查器（跳过注释和字符串字面量），
+拼不出来或括号不平就拒绝写入。如果你只拿到 A 段，`--check` 会明确告出来。
 
 ---
 
